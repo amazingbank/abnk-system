@@ -44,8 +44,8 @@ jobs:
     env:
       KE_API_KEY: ${{ secrets.KE_API_KEY }}
       KE_SERVER_URL: ${{ secrets.KE_SERVER_URL }}
-      KE_CLI_DIR: ${{ runner.temp }}/ke-cli
-      KE_REGRESSION_OUT_DIR: ${{ runner.temp }}/ke-regression-out
+      # KE_CLI_DIR / KE_REGRESSION_OUT_DIR 在步骤里按 $RUNNER_TEMP 设定并经 GITHUB_ENV 传给
+      # 后续步骤——作业级 env 不能引用 runner 上下文（GitHub 解析报 Unrecognized named-value）
       CLI_VERSION: ${{ inputs.cli_version || '0.3.12' }}
     steps:
       # =====================【导入段】=====================
@@ -61,6 +61,8 @@ jobs:
       - name: Install KE CLI (${{ env.CLI_VERSION }})
         run: |
           echo "::add-mask::$KE_API_KEY"
+          KE_CLI_DIR="$RUNNER_TEMP/ke-cli"
+          echo "KE_CLI_DIR=$KE_CLI_DIR" >> "$GITHUB_ENV"
           bash ke-regression/scripts/install-cli.sh "$KE_CLI_DIR" "$CLI_VERSION"
 
       # ke 指令统一调用形态：install-cli.sh 已建 bin/ke symlink，注入 PATH 供后续步骤
@@ -74,7 +76,10 @@ jobs:
       # completed 成功；skipped 且带 snapshotId 视为沿用既有快照（五元组幂等命中）
       - name: Import two repos (server mode)
         id: import
-        run: bash ke-regression/scripts/import-two-repos.sh
+        run: |
+          KE_REGRESSION_OUT_DIR="$RUNNER_TEMP/ke-regression-out"
+          echo "KE_REGRESSION_OUT_DIR=$KE_REGRESSION_OUT_DIR" >> "$GITHUB_ENV"
+          bash ke-regression/scripts/import-two-repos.sh
 
       # =====================【对比段——后续任务接入点】=====================
       # 导入成功后在此接入「对比与判定脚本」，产物 diff-report.json：
