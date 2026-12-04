@@ -13,7 +13,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `../.github/workflows/ke-chain-regression.yml` | 工作流：手动触发（`workflow_dispatch`）或 `repository_dispatch`（type `ke-chain-regression`） |
+| `../.github/workflows/ke-chain-regression.yml` | 工作流：手动触发（`workflow_dispatch`）、仓库事件（`repository_dispatch`，type `chain-regression`）或 A 流水线成功后的接力（`workflow_run`） |
 | `scripts/install-cli.sh` | 安装 KE CLI（自 `asdm-ke-index/scripts/install-cli.sh` 复制；版本锚点由第二个参数给定） |
 | `scripts/import-two-repos.sh` | 按锁文件检出两仓到聚合根目录并执行聚合导入，产出回归报告 |
 | `scripts/checkout-ke-scripts.sh` | 对比段门控 + 按提交号稀疏检出 KE 仓的对比脚本（令牌不进 URL、不落盘） |
@@ -136,8 +136,12 @@ Actions 里添加（与 `KE_API_KEY`、`KE_SERVER_URL` 并列）。令牌只经 
 
 ## 后续扩展点
 
-- **触发器**：工作流目前有 `workflow_dispatch` 与 `repository_dispatch`；与 A 流水线
-  串联时在此追加 `workflow_run`，并复用对比段的三个输入。
+- **触发器**：工作流有三个——`workflow_dispatch`（手动）、`repository_dispatch`（type
+  `chain-regression`，由 KE 发版流程或人工触发）、`workflow_run`（A 流水线——样例自身的
+  构建部署——在 `main` 上跑完且成功后接力；只在 A 成功时才跑）。A 流水线尚未上线：
+  `workflow_run.workflows` 里登记的 `abnk-build-deploy` 是约定名字，A 的工作流 `name`
+  必须与之一致（或改这里），否则接力不会触发。`workflow_run` 触发时检出的是默认分支的
+  提交，对比段的三个输入为空、自动跳过。
 - **候选版本的预期清单**：换了 CLI 版本后两个单元与基线不再相同时，把各单元允许的
   差异写进 KE 仓的预期清单，运行时经 `expected` 输入指定。
 

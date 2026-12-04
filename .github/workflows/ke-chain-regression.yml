@@ -15,9 +15,11 @@
 #       secret 以环境变量传入（KE_API_KEY / KE_SERVER_URL / KE_REPO_TOKEN）——命令行
 #       不出现密钥；本仓是公开仓，日志公开，任何步骤不得开启 set -x、不得 echo 密钥、
 #       不得把密钥写进文件；github.event.client_payload.* 只允许出现在 env: 里。
-# 触发：workflow_dispatch（手动；输入见下）与 repository_dispatch（type 固定为
-#       ke-chain-regression，client_payload 同名字段：cli_version / ke_commit /
-#       expected / baseline_snapshot）。非 dispatch 触发时 cli_version 回落到 0.3.12。
+# 触发：workflow_dispatch（手动；输入见下）、repository_dispatch（type 固定为
+#       chain-regression，client_payload 同名字段：cli_version / ke_commit /
+#       expected / baseline_snapshot）与 workflow_run（A 流水线——样例自身的构建部署——
+#       在 main 上跑完且成功后接力；A 尚未上线时用 repository_dispatch 验证接力通道）。
+#       非 dispatch 触发时 cli_version 回落到 0.3.12、对比段跳过。
 # 超时：作业未显式设 timeout-minutes（沿用 GitHub 缺省 360 分钟）——Fineract 导入
 #       耗时以实际运行为准后再收口。
 # =============================================================================
@@ -43,7 +45,15 @@ on:
         type: string
         default: ""
   repository_dispatch:
-    types: [ke-chain-regression]
+    types: [chain-regression]
+  # 与 A 流水线串联（v1.3.12 Part01 Phase1 任务 1.6.1）：A 流水线（样例自身的构建部署）
+  # 在 main 上跑完后接力触发一轮。workflows 里登记的是对方工作流的 name（或文件名）——
+  # A 流水线上线时名字必须对上，否则不会触发；A 尚未上线时用 repository_dispatch
+  # 验证接力通道。只在 A 成功时才跑（见 jobs 下的 if）。
+  workflow_run:
+    workflows: ["abnk-build-deploy"]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
@@ -55,6 +65,8 @@ concurrency:
 
 jobs:
   ke-chain-regression:
+    # workflow_run 触发时只在 A 流水线成功后跑；其它触发方式照常
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     env:
       KE_API_KEY: ${{ secrets.KE_API_KEY }}
@@ -69,6 +81,8 @@ jobs:
       CLI_VERSION: ${{ inputs.cli_version || github.event.client_payload.cli_version || '0.3.12' }}
     steps:
       # =====================【导入段】=====================
+      # workflow_run 触发时这里检出的是默认分支的提交（github.sha）——不要改成触发方的
+      # github.event.workflow_run.head_sha（可能来自不可信的 PR）；本工作流持有 secret
       - name: Check out this repo
         uses: actions/checkout@v4
 
