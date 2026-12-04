@@ -1,20 +1,23 @@
 # =============================================================================
-# KE 贯通回归流水线（B 流水线）—— 两仓聚合导入
+# KE 贯通回归流水线（B 流水线）—— 两仓聚合导入 + 数据前后对比判定
 # -----------------------------------------------------------------------------
 # 用途：样例仓每次有动静，或 KE 出了新版本，本线把两个仓库（abnk-system 与
 #       amazingbank/fineract）按 ke-regression/repos.lock.json 锁定的提交导入 KE 服务
-#       （server 模式），并交出产物。流水线住在本仓、和样例一起维护，不依赖 KE
-#       团队的机器。
-# 触发：目前仅 workflow_dispatch（手动；输入 cli_version = KE CLI 版本锚点）。
-#       后续任务在此追加 workflow_run / repository_dispatch 触发器。
-# 结构（单作业，两段分开，便于扩展）：
+#       （server 模式），再把本次快照与生产基线快照对比、按预期清单判定，交出产物。
+#       流水线住在本仓、和样例一起维护，不依赖 KE 团队的机器。
+# 结构（单作业，三段分开，便于扩展）：
 #   【导入段】检出 → 装 KE CLI → PATH 注入 → 两仓聚合导入（import-two-repos.sh）
-#   【对比段·占位】导入之后留有明确接入点：后续任务在此调用对比与判定脚本，
-#                产出 diff-report.json
-#   【产物】导入 summary + 回归报告（+ 导入日志），保留 14 天
-# 凭证：独立租户 abnk-ci 的最小权限 member 密钥，仅经仓库 secret 以环境变量传入
-#       （KE_API_KEY / KE_SERVER_URL）——命令行不出现密钥；本仓是公开仓，日志公开，
-#       任何步骤不得开启 set -x、不得 echo 密钥、不得把密钥写进文件。
+#   【对比段】门控（ke_commit 与 KE_REPO_TOKEN 齐备才启用，否则 notice 跳过、作业照常
+#             成功）→ 按提交号稀疏检出 KE 仓的对比脚本（checkout-ke-scripts.sh）
+#             → 逐单元判定并写 diff-report.json（compare-expected-diff.sh）
+#   【产物】导入 summary + 回归报告 + 对比报告（+ 日志），保留 14 天
+# 凭证：独立租户 abnk-ci 的最小权限 member 密钥与 Azure DevOps 只读令牌，仅经仓库
+#       secret 以环境变量传入（KE_API_KEY / KE_SERVER_URL / KE_REPO_TOKEN）——命令行
+#       不出现密钥；本仓是公开仓，日志公开，任何步骤不得开启 set -x、不得 echo 密钥、
+#       不得把密钥写进文件；github.event.client_payload.* 只允许出现在 env: 里。
+# 触发：workflow_dispatch（手动；输入见下）与 repository_dispatch（type 固定为
+#       ke-chain-regression，client_payload 同名字段：cli_version / ke_commit /
+#       expected / baseline_snapshot）。非 dispatch 触发时 cli_version 回落到 0.3.12。
 # 超时：作业未显式设 timeout-minutes（沿用 GitHub 缺省 360 分钟）——Fineract 导入
 #       耗时以实际运行为准后再收口。
 # =============================================================================
@@ -27,8 +30,20 @@ on:
         description: "KE CLI 版本锚点（安装脚本断言 manifest 版本与 ke --version 均等于此值）"
         type: string
         default: "0.3.12"
-  # ---- 后续任务接入点：在此追加 workflow_run / repository_dispatch 触发器 ----
-  # （非 dispatch 触发时 inputs.cli_version 为空，下方 env 已回落到 0.3.12）
+      ke_commit:
+        description: "KE 仓（asdm-ontology-research）里对比脚本与预期清单的取用点：提交号 / 分支 / 标签；留空则跳过对比段"
+        type: string
+        default: ""
+      expected:
+        description: "预期差异清单在 KE 仓里的路径（相对仓根）"
+        type: string
+        default: "aos/scripts/regression/expected-diff/empty.yaml"
+      baseline_snapshot:
+        description: "对比基线 = 生产聚合基线快照标识；留空则按 repos.lock.json 的 baselineSourceId + importLabel 查"
+        type: string
+        default: ""
+  repository_dispatch:
+    types: [ke-chain-regression]
 
 permissions:
   contents: read
@@ -44,9 +59,14 @@ jobs:
     env:
       KE_API_KEY: ${{ secrets.KE_API_KEY }}
       KE_SERVER_URL: ${{ secrets.KE_SERVER_URL }}
+      # 对比段的输入：手动输入优先，其次 repository_dispatch 的 client_payload 同名字段
+      # （只在这里经 env: 取值，不把 github.event.* 拼进 run:）
+      KE_COMMIT: ${{ inputs.ke_commit || github.event.client_payload.ke_commit }}
+      EXPECTED: ${{ inputs.expected || github.event.client_payload.expected || 'aos/scripts/regression/expected-diff/empty.yaml' }}
+      BASELINE_SNAPSHOT: ${{ inputs.baseline_snapshot || github.event.client_payload.baseline_snapshot }}
       # KE_CLI_DIR / KE_REGRESSION_OUT_DIR 在步骤里按 $RUNNER_TEMP 设定并经 GITHUB_ENV 传给
       # 后续步骤——作业级 env 不能引用 runner 上下文（GitHub 解析报 Unrecognized named-value）
-      CLI_VERSION: ${{ inputs.cli_version || '0.3.12' }}
+      CLI_VERSION: ${{ inputs.cli_version || github.event.client_payload.cli_version || '0.3.12' }}
     steps:
       # =====================【导入段】=====================
       - name: Check out this repo
@@ -81,16 +101,35 @@ jobs:
           echo "KE_REGRESSION_OUT_DIR=$KE_REGRESSION_OUT_DIR" >> "$GITHUB_ENV"
           bash ke-regression/scripts/import-two-repos.sh
 
-      # =====================【对比段——后续任务接入点】=====================
-      # 导入成功后在此接入「对比与判定脚本」，产物 diff-report.json：
-      #   - 快照标识取 ${{ steps.import.outputs.snapshot_id }}（环境变量传入，勿拼进命令）
-      #   - 产物写到 ${KE_REGRESSION_OUT_DIR}（下方上传步骤按目录整包上传）
-      #   - 导入失败时本段不执行（GitHub 对不含状态函数的 if 隐式前缀 success()）
-      - name: (Placeholder) Post-import compare — diff-report.json
+      # =====================【对比段】=====================
+      # 导入失败时本段不执行：下面两步的 if 都不含状态函数，GitHub 隐式前缀 success()
+      # （导入步骤非零退出后，后续带 if 的步骤一律跳过）。
+      #
+      # ① 门控 + 检出 KE 仓的对比脚本。门控在脚本里：ke_commit 为空或 secret
+      #    KE_REPO_TOKEN 未配置 → 打一行 ::notice::、输出 enabled=false、退出码 0，
+      #    下一步因 enabled != 'true' 跳过，作业照常成功。
+      #    令牌只在本步骤经 env 传入；脚本用 GIT_ASKPASS 临时脚本从环境变量读令牌，
+      #    不进 URL、不落盘、不进命令行。
+      - name: Compare gate — check out KE compare scripts
+        id: ke_repo
         env:
-          SNAPSHOT_ID: ${{ steps.import.outputs.snapshot_id }}
+          KE_REPO_TOKEN: ${{ secrets.KE_REPO_TOKEN }}
         run: |
-          echo "占位：后续任务在此调用对比与判定脚本（snapshot ${SNAPSHOT_ID}），产出 diff-report.json"
+          bash ke-regression/scripts/checkout-ke-scripts.sh
+
+      # ② 对比与判定：基线快照（输入给定，或按锁文件 baselineSourceId + importLabel 查）
+      #    对本次运行的聚合快照，只判锁文件 compare.units 里的评估单元；判定器入口
+      #    来自上一步检出的 KE 仓，用 npx --yes tsx@<锁文件 compare.tsxVersion> 固定版本运行；
+      #    任一单元不是 PASS → 写完 diff-report.json 后非零退出。
+      #    本次运行快照标识取导入步骤的输出 snapshot_id（经 env 传入，不拼进命令）。
+      - name: Compare and judge (check-expected-diff)
+        if: steps.ke_repo.outputs.enabled == 'true'
+        env:
+          KE_REPO: ${{ steps.ke_repo.outputs.ke_repo_dir }}
+          KE_COMMIT_SHA: ${{ steps.ke_repo.outputs.ke_commit_sha }}
+          COMPARE_SNAPSHOT: ${{ steps.import.outputs.snapshot_id }}
+        run: |
+          bash ke-regression/scripts/compare-expected-diff.sh
 
       # =====================【产物】=====================
       # 失败也上传（导入失败时回归报告与日志照落——定位用）
