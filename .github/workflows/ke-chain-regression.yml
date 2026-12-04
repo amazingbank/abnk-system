@@ -1,0 +1,99 @@
+# =============================================================================
+# KE 贯通回归流水线（B 流水线）—— 两仓聚合导入
+# -----------------------------------------------------------------------------
+# 用途：样例仓每次有动静，或 KE 出了新版本，本线把两个仓库（abnk-system 与
+#       amazingbank/fineract）按 ke-regression/repos.lock.json 锁定的提交导入 KE 服务
+#       （server 模式），并交出产物。流水线住在本仓、和样例一起维护，不依赖 KE
+#       团队的机器。
+# 触发：目前仅 workflow_dispatch（手动；输入 cli_version = KE CLI 版本锚点）。
+#       后续任务在此追加 workflow_run / repository_dispatch 触发器。
+# 结构（单作业，两段分开，便于扩展）：
+#   【导入段】检出 → 装 KE CLI → PATH 注入 → 两仓聚合导入（import-two-repos.sh）
+#   【对比段·占位】导入之后留有明确接入点：后续任务在此调用对比与判定脚本，
+#                产出 diff-report.json
+#   【产物】导入 summary + 回归报告（+ 导入日志），保留 14 天
+# 凭证：独立租户 abnk-ci 的最小权限 member 密钥，仅经仓库 secret 以环境变量传入
+#       （KE_API_KEY / KE_SERVER_URL）——命令行不出现密钥；本仓是公开仓，日志公开，
+#       任何步骤不得开启 set -x、不得 echo 密钥、不得把密钥写进文件。
+# 超时：作业未显式设 timeout-minutes（沿用 GitHub 缺省 360 分钟）——Fineract 导入
+#       耗时以实际运行为准后再收口。
+# =============================================================================
+name: ke-chain-regression
+
+on:
+  workflow_dispatch:
+    inputs:
+      cli_version:
+        description: "KE CLI 版本锚点（安装脚本断言 manifest 版本与 ke --version 均等于此值）"
+        type: string
+        default: "0.3.12"
+  # ---- 后续任务接入点：在此追加 workflow_run / repository_dispatch 触发器 ----
+  # （非 dispatch 触发时 inputs.cli_version 为空，下方 env 已回落到 0.3.12）
+
+permissions:
+  contents: read
+
+# 同一时刻至多一条回归在跑，后到者排队（不取消在跑者——避免并发导入互相干扰）
+concurrency:
+  group: ke-chain-regression
+  cancel-in-progress: false
+
+jobs:
+  ke-chain-regression:
+    runs-on: ubuntu-latest
+    env:
+      KE_API_KEY: ${{ secrets.KE_API_KEY }}
+      KE_SERVER_URL: ${{ secrets.KE_SERVER_URL }}
+      KE_CLI_DIR: ${{ runner.temp }}/ke-cli
+      KE_REGRESSION_OUT_DIR: ${{ runner.temp }}/ke-regression-out
+      CLI_VERSION: ${{ inputs.cli_version || '0.3.12' }}
+    steps:
+      # =====================【导入段】=====================
+      - name: Check out this repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # 安装 KE CLI：密钥只经环境变量传入脚本；命令行不出现密钥
+      - name: Install KE CLI (${{ env.CLI_VERSION }})
+        run: |
+          echo "::add-mask::$KE_API_KEY"
+          bash ke-regression/scripts/install-cli.sh "$KE_CLI_DIR" "$CLI_VERSION"
+
+      # ke 指令统一调用形态：install-cli.sh 已建 bin/ke symlink，注入 PATH 供后续步骤
+      - name: Add KE CLI to PATH
+        run: |
+          echo "$KE_CLI_DIR/bin" >> "$GITHUB_PATH"
+          PATH="$KE_CLI_DIR/bin:$PATH" ke --version
+
+      # 两仓聚合导入：按 repos.lock.json 检出到 $RUNNER_TEMP 下的聚合根，
+      # ke --mode server import start --repo <聚合根>；以 summary.status 判定：
+      # completed 成功；skipped 且带 snapshotId 视为沿用既有快照（五元组幂等命中）
+      - name: Import two repos (server mode)
+        id: import
+        run: bash ke-regression/scripts/import-two-repos.sh
+
+      # =====================【对比段——后续任务接入点】=====================
+      # 导入成功后在此接入「对比与判定脚本」，产物 diff-report.json：
+      #   - 快照标识取 ${{ steps.import.outputs.snapshot_id }}（环境变量传入，勿拼进命令）
+      #   - 产物写到 ${KE_REGRESSION_OUT_DIR}（下方上传步骤按目录整包上传）
+      #   - 导入失败时本段不执行（GitHub 对不含状态函数的 if 隐式前缀 success()）
+      - name: (Placeholder) Post-import compare — diff-report.json
+        env:
+          SNAPSHOT_ID: ${{ steps.import.outputs.snapshot_id }}
+        run: |
+          echo "占位：后续任务在此调用对比与判定脚本（snapshot ${SNAPSHOT_ID}），产出 diff-report.json"
+
+      # =====================【产物】=====================
+      # 失败也上传（导入失败时回归报告与日志照落——定位用）
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ke-chain-regression
+          path: ${{ env.KE_REGRESSION_OUT_DIR }}
+          if-no-files-found: warn
+          retention-days: 14

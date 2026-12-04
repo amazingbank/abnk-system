@@ -1,0 +1,17 @@
+{
+  "importLabel": "abnk-ad5f828+7b896ad631",
+  "repos": [
+    {
+      "name": "abnk-system",
+      "url": "https://github.com/amazingbank/abnk-system.git",
+      "branch": "main",
+      "commit": "ad5f828f14b65f0c578b833c116355899df7efda"
+    },
+    {
+      "name": "fineract",
+      "url": "https://github.com/amazingbank/fineract.git",
+      "branch": "abnk/custom",
+      "commit": "7b896ad631c1b6d11530cf145b2cbcaa2d709dc0"
+    }
+  ]
+}
