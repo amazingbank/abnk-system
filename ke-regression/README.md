@@ -23,7 +23,7 @@
 
 ## 流程
 
-1. 检出本仓，安装 KE CLI（版本锚点 = `cli_version`，缺省 `0.3.12`；脚本断言
+1. 检出本仓，安装 KE CLI（版本锚点 = `cli_version`，缺省 `0.3.13`；脚本断言
    manifest 版本与 `ke --version` 均等于锚点），把 CLI 的 `bin` 目录加入 `PATH`。
 2. `import-two-repos.sh` 读 `repos.lock.json`，把每个仓 blobless clone 到
    `<聚合根>/<name>` 并检出锁定提交（保留 `.git`——聚合根第一层每个带 `.git` 的
@@ -81,7 +81,7 @@ Actions 里添加（与 `KE_API_KEY`、`KE_SERVER_URL` 并列）。令牌只经 
 
 | 输入 | 含义 | 缺省 |
 | --- | --- | --- |
-| `cli_version` | KE CLI 版本锚点 | `0.3.12` |
+| `cli_version` | KE CLI 版本锚点 | `0.3.13` |
 | `ke_commit` | KE 仓里对比脚本与预期清单的取用点：提交号（完整或短哈希）、分支或标签 | 空 → 跳过对比段 |
 | `expected` | 预期清单在 KE 仓里的路径（相对仓根） | `aos/scripts/regression/expected-diff/empty.yaml` |
 | `baseline_snapshot` | 基线快照标识 | 空 → 按锁文件查（见下） |

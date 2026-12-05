@@ -19,7 +19,7 @@
 #       chain-regression，client_payload 同名字段：cli_version / ke_commit /
 #       expected / baseline_snapshot）与 workflow_run（A 流水线——样例自身的构建部署——
 #       在 main 上跑完且成功后接力；A 尚未上线时用 repository_dispatch 验证接力通道）。
-#       非 dispatch 触发时 cli_version 回落到 0.3.12、对比段跳过。
+#       非 dispatch 触发时 cli_version 回落到 0.3.13、对比段跳过。
 # 超时：作业未显式设 timeout-minutes（沿用 GitHub 缺省 360 分钟）——Fineract 导入
 #       耗时以实际运行为准后再收口。
 # =============================================================================
@@ -31,7 +31,7 @@ on:
       cli_version:
         description: "KE CLI 版本锚点（安装脚本断言 manifest 版本与 ke --version 均等于此值）"
         type: string
-        default: "0.3.12"
+        default: "0.3.13"
       ke_commit:
         description: "KE 仓（asdm-ontology-research）里对比脚本与预期清单的取用点：提交号 / 分支 / 标签；留空则跳过对比段"
         type: string
@@ -78,7 +78,7 @@ jobs:
       BASELINE_SNAPSHOT: ${{ inputs.baseline_snapshot || github.event.client_payload.baseline_snapshot }}
       # KE_CLI_DIR / KE_REGRESSION_OUT_DIR 在步骤里按 $RUNNER_TEMP 设定并经 GITHUB_ENV 传给
       # 后续步骤——作业级 env 不能引用 runner 上下文（GitHub 解析报 Unrecognized named-value）
-      CLI_VERSION: ${{ inputs.cli_version || github.event.client_payload.cli_version || '0.3.12' }}
+      CLI_VERSION: ${{ inputs.cli_version || github.event.client_payload.cli_version || '0.3.13' }}
     steps:
       # =====================【导入段】=====================
       # workflow_run 触发时这里检出的是默认分支的提交（github.sha）——不要改成触发方的
