@@ -1,5 +1,5 @@
 {
-  "importLabel": "abnk-ad5f828+7b896ad631",
+  "importLabel": "abnk-ad5f828+25a11eb2c2",
   "baselineSourceId": "v1.3.12-part01-agg",
   "keRepoUrl": "https://dev.azure.com/leansoftx/ASDM/_git/asdm-ontology-research",
   "compare": {
@@ -23,7 +23,7 @@
       "name": "fineract",
       "url": "https://github.com/amazingbank/fineract.git",
       "branch": "abnk/custom",
-      "commit": "7b896ad631c1b6d11530cf145b2cbcaa2d709dc0"
+      "commit": "25a11eb2c2129e49e979f27775d44c005e626b45"
     }
   ]
 }
