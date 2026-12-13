@@ -156,6 +156,8 @@ jobs:
       # Fineract 接口方法 → 服务方法 → 表」相邻两站之间能否走到。产物 chain-coverage.json；
       # coverage 低于锁文件 coverage.minCoverage（0.9）→ 非零退出（脚本
       # ke-regression/scripts/check-golden-chains.sh）。令牌只经环境变量传入。
+      # 导入刚完成时图库投影还在建设（几分钟），建设期间查到的贯通率偏低——脚本在时限内
+      # 反复检查（缺省最多等 900 秒），达到阈值即通过。
       # 门控与对比段相同（enabled != 'true' 时跳过）；!cancelled() 让它在对比段判定失败时
       # 照常执行——两项检查互不依赖，一次运行给出两个结果。
       - name: Golden chains coverage (check-golden-chains)

@@ -21,7 +21,7 @@
 | `scripts/checkout-ke-scripts.sh` | 对比段门控 + 按提交号稀疏检出 KE 仓的对比脚本（令牌不进 URL、不落盘） |
 | `scripts/compare-expected-diff.sh` | 定位基线快照，逐评估单元运行判定器，写出 `diff-report.json` |
 | `golden-chains.yaml` | 黄金链路标准答案：20 条「从哪个前端函数出发、经过哪些接口与方法、到哪张表」的路线，覆盖证照、转账、贷款、定期、登录五个流程（见「黄金链路与贯通率」） |
-| `scripts/check-golden-chains.sh` | 在本次运行的快照上逐条检查标准答案，写出 `chain-coverage.json`，按阈值判定贯通率 |
+| `scripts/check-golden-chains.sh` | 在本次运行的快照上逐条检查标准答案，写出 `chain-coverage.json`，按阈值判定贯通率；导入后图库投影建成前会等待重试（见「黄金链路与贯通率」） |
 | `repos.lock.json` | 两仓的固定提交与导入版本标签；对比段的基线源标识、KE 仓地址、评估单元、判定器与 tsx 版本；贯通率段的检查脚本、标准答案与阈值 |
 | `README.md` | 本文件 |
 
@@ -54,7 +54,7 @@
 | `clone-ke-repo.log` | KE 仓 clone / 稀疏检出 / 取提交的 stderr（已脱敏；对比段启用时才有） |
 | `compare-<unit>.log` | 各评估单元的判定器全量输出（已脱敏；对比段启用时才有） |
 | `chain-coverage.json` | 黄金链路贯通率：`{total, passed, coverage, failed: [{id, reason}]}`（贯通率段启用时才有，字段见下） |
-| `golden-chains.log` | 贯通率检查脚本的全量输出——逐链一行 `CHAIN …`、末行 `COVERAGE …`（已脱敏；贯通率段启用时才有） |
+| `golden-chains.log` | 贯通率检查脚本的全量输出——每一轮检查一段，逐链一行 `CHAIN …`、末行 `COVERAGE …`（已脱敏；贯通率段启用时才有） |
 
 ## 导入结果：completed 与 skipped
 
@@ -203,6 +203,14 @@ Actions 里添加（与 `KE_API_KEY`、`KE_SERVER_URL` 并列）。令牌只经 
 **判定**：`coverage` 不低于锁文件 `coverage.minCoverage`（现为 `0.9`）才通过，低于阈值作业
 失败。检查脚本本身在贯通率高低两种情况下都退出 0，是否达标由本仓的脚本按阈值判定。全栈
 调用链查询（trace）上线后，检查会改用 trace，判定口径与产物形状不变。
+
+**为什么要等一等再判**：导入刚完成时，服务端还在往图库里建这份快照的投影（两仓聚合约三分半
+钟）；建设期间查询仍走图加速路径，读到的是建到一半的图，贯通率会偏低甚至为 0（2026-12-14 的
+一次运行实测 0/20，投影建完后对同一快照重查是 18/20）。所以脚本在时限内反复检查：达到阈值
+即通过；缺省最多等 900 秒、未达标时每隔 30 秒重查（每次检查本身要一两分钟），过了时限仍低于
+阈值才判失败。等待参数可用环境变量 `COVERAGE_WAIT_MAX_SECONDS`、`COVERAGE_WAIT_STEP_SECONDS`
+覆盖（本地冒烟时缩短时限用）。`golden-chains.log` 里每一轮检查各占一段，`chain-coverage.json`
+是最后一轮的结果。
 
 **启用条件**：与对比段相同——`ke_commit` 与 `KE_REPO_TOKEN` 齐备（检查脚本在 KE 仓里，随
 对比脚本一起检出）；缺任一项时整段跳过。对比段判定不过时本段照常执行，一次运行给出两个结果。
