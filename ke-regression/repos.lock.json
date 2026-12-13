@@ -12,6 +12,11 @@
     "defaultExpected": "aos/scripts/regression/expected-diff/empty.yaml",
     "tsxVersion": "4.23.9"
   },
+  "coverage": {
+    "entry": "aos/scripts/regression/check-golden-chains.ts",
+    "chainsFile": "ke-regression/golden-chains.yaml",
+    "minCoverage": 0.9
+  },
   "repos": [
     {
       "name": "abnk-system",

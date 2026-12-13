@@ -2,7 +2,8 @@
 
 样例仓每次有动静，或 KE 出了新版本，这条线就把两个仓库（`abnk-system` 与
 `amazingbank/fineract`）导入 KE 服务，再把本次快照与生产基线快照对比、按预期清单
-判定，交出产物。它住在本仓里、和样例一起维护，不依赖 KE 团队的机器。
+判定，并逐条检查黄金链路标准答案算出贯通率，交出产物。它住在本仓里、和样例一起维护，
+不依赖 KE 团队的机器。
 
 > 本仓是公开仓：仓库与运行日志都是公开的。**不要把任何密钥写进本目录的文件。**
 > 凭证只经仓库 secret 以环境变量传入（`KE_API_KEY`、`KE_SERVER_URL`——独立租户
@@ -19,7 +20,9 @@
 | `aos-gateway-routes.json` | 人工路由规则：调用路径经网关改写后与后端接口路径的对应关系（`abnk-system` → `fineract` 两条规则，见「路由规则」） |
 | `scripts/checkout-ke-scripts.sh` | 对比段门控 + 按提交号稀疏检出 KE 仓的对比脚本（令牌不进 URL、不落盘） |
 | `scripts/compare-expected-diff.sh` | 定位基线快照，逐评估单元运行判定器，写出 `diff-report.json` |
-| `repos.lock.json` | 两仓的固定提交与导入版本标签；对比段的基线源标识、KE 仓地址、评估单元、判定器与 tsx 版本 |
+| `golden-chains.yaml` | 黄金链路标准答案：20 条「从哪个前端函数出发、经过哪些接口与方法、到哪张表」的路线，覆盖证照、转账、贷款、定期、登录五个流程（见「黄金链路与贯通率」） |
+| `scripts/check-golden-chains.sh` | 在本次运行的快照上逐条检查标准答案，写出 `chain-coverage.json`，按阈值判定贯通率 |
+| `repos.lock.json` | 两仓的固定提交与导入版本标签；对比段的基线源标识、KE 仓地址、评估单元、判定器与 tsx 版本；贯通率段的检查脚本、标准答案与阈值 |
 | `README.md` | 本文件 |
 
 ## 流程
@@ -35,7 +38,9 @@
 4. 以输出末尾 summary 的 `.status == "completed"` 判定导入成功（`ok` 字段对
    `skipped` 也为 true，退出码对 `skipped` 也为 0，都不足以证明本次真的导入了）。
 5. 对比与判定（见下节）：填了 `ke_commit` 且配置了 `KE_REPO_TOKEN` 才启用，否则跳过。
-6. 上传产物（保留 14 天）。
+6. 黄金链路贯通率（见「黄金链路与贯通率」）：与对比段共用同一份 KE 仓检出和同一个启用条件；
+   对比段判定不过时照常执行。
+7. 上传产物（保留 14 天）。
 
 ## 产物
 
@@ -48,6 +53,8 @@
 | `diff-report.json` | 对比判定汇总（对比段启用时才有，字段见下） |
 | `clone-ke-repo.log` | KE 仓 clone / 稀疏检出 / 取提交的 stderr（已脱敏；对比段启用时才有） |
 | `compare-<unit>.log` | 各评估单元的判定器全量输出（已脱敏；对比段启用时才有） |
+| `chain-coverage.json` | 黄金链路贯通率：`{total, passed, coverage, failed: [{id, reason}]}`（贯通率段启用时才有，字段见下） |
+| `golden-chains.log` | 贯通率检查脚本的全量输出——逐链一行 `CHAIN …`、末行 `COVERAGE …`（已脱敏；贯通率段启用时才有） |
 
 ## 导入结果：completed 与 skipped
 
@@ -159,6 +166,61 @@ Actions 里添加（与 `KE_API_KEY`、`KE_SERVER_URL` 并列）。令牌只经 
 | `units[]` | 每个评估单元 `{unit, result: PASS\|FAIL\|ERROR, objects, edges, propsChanged, exitCode, durationSeconds}` |
 | `result` | 全部单元 `PASS` 才是 `PASS`，否则 `FAIL` |
 
+## 黄金链路与贯通率
+
+贯通率回答「链路通没通」：先由人写定 20 条标准路线（`golden-chains.yaml`），机器在快照上
+一条一条地走，走通的条数除以总条数就是贯通率。每次导入后都重量一遍，所以版本升级后链路
+有没有断、断在哪一段，都能从产物里读出来。
+
+**一条链路是什么**：按顺序排列的锚点——起点（前端函数；没有前端入口的路线以网关方法为
+起点）、途经（接口对象、网关方法、Fineract 的接口方法与服务方法）、终点（数据表；登录流程
+在网关内完成、不落表，终点是网关里的方法）。字段说明见文件头注释。20 条覆盖证照、转账、
+贷款、定期、登录五个流程，各 4 条。
+
+**怎样检查**（`scripts/check-golden-chains.sh` 调用 KE 仓的
+`aos/scripts/regression/check-golden-chains.ts`，后者只依赖 Node 内置模块）：
+
+- 相邻两个锚点之间为一段，用 KE 的展开接口 `GET /api/ontology/expand`（`direction=out`，
+  `linkTypes` 限定为调用、接口到后端方法、出站调用、内联 SQL 到表、仓库接口到实体、实体到表）
+  判断从前一个锚点能否走到后一个锚点。缺省每段最多 1 跳（`defaults.maxHops`）——标准答案把
+  每一跳都写成锚点，相邻锚点之间应当直接相连。
+- 每一段都连通，这条链路才算通过；在某一段断了，就报告第几段、从哪个锚点到哪个锚点，
+  后面的段不再判断。
+- 锚点对象不在快照里（标识写错，或样例代码改动后标识变了）单独报告，与「不通」区分。
+
+**输出**：逐链一行 `CHAIN <id> PASS|FAIL <起点> -> <终点或原因>`，末行
+`COVERAGE <通过条数>/<总条数> = <贯通率>`（20/20 写 `1`，18/20 写 `0.9`）。
+
+**`chain-coverage.json` 的字段**：
+
+| 字段 | 内容 |
+| --- | --- |
+| `total` | 链路总条数 |
+| `passed` | 走通的条数 |
+| `coverage` | `passed` 除以 `total`，0 到 1 的小数 |
+| `failed[]` | 未通过的链路 `{id, reason}`，按标准答案里的顺序 |
+
+**判定**：`coverage` 不低于锁文件 `coverage.minCoverage`（现为 `0.9`）才通过，低于阈值作业
+失败。检查脚本本身在贯通率高低两种情况下都退出 0，是否达标由本仓的脚本按阈值判定。全栈
+调用链查询（trace）上线后，检查会改用 trace，判定口径与产物形状不变。
+
+**启用条件**：与对比段相同——`ke_commit` 与 `KE_REPO_TOKEN` 齐备（检查脚本在 KE 仓里，随
+对比脚本一起检出）；缺任一项时整段跳过。对比段判定不过时本段照常执行，一次运行给出两个结果。
+
+**2026-12-13 实测**（KE 验收快照，v1.3.12 Part01 Phase3 任务 3.5.1）：20 条走通 18 条，贯通率
+`0.9`。未通过的两条都是 KE 图谱里缺边，不是标准答案写错：
+
+- `loan-detail-backoffice`（后台查看贷款详情）：Fineract 的 `LoansApiResource.retrieveLoan`
+  把调用转给参数个数相同的私有重载（第二个实参写作 `null`），KE 没有记下这条调用边，从接口
+  方法到不了读服务。
+- `fd-open-submit-mobile`（手机端提交定期开户申请）：Fineract 的写操作走命令模式，接口方法经
+  命令总线分发给处理器类，这段没有调用边；处理器之后的写服务经 JPA 仓库接口落表，服务方法到
+  仓库接口之间也还没有边。
+
+同类断点还有几处，KE 补齐后再增补链路：转账入账与定期开户的审批、激活同样走命令模式；
+`savingsaccounts/{id}/transactions` 的交易查询与入账接口方法也是带 `null` 实参的重载调用；
+`ClientsApiResource.retrieveAll`（客户列表）没有调用边。
+
 ## 更新锁定的提交
 
 1. 在目标仓确认要钉住的提交（完整 40 位哈希）。
@@ -166,10 +228,12 @@ Actions 里添加（与 `KE_API_KEY`、`KE_SERVER_URL` 并列）。令牌只经 
    （既定写法 `abnk-<abnk-system 短哈希 7 位>+<fineract 短哈希 10 位>`）。
 3. 手动触发工作流验证。
 
-锁文件里与导入无关、只给对比段用的字段：`baselineSourceId`（基线快照的源标识）、
+锁文件里与导入无关、只给对比段和贯通率段用的字段：`baselineSourceId`（基线快照的源标识）、
 `keRepoUrl`（KE 仓地址）、`compare.units` / `compare.sparsePath` / `compare.judgeEntry` /
 `compare.defaultExpected` / `compare.tsxVersion`（评估单元、稀疏检出目录、判定器入口、
-缺省清单、固定的 tsx 版本——与 KE 仓 `aos/package.json` 实际安装的版本一致）。
+缺省清单、固定的 tsx 版本——与 KE 仓 `aos/package.json` 实际安装的版本一致）；
+`coverage.entry` / `coverage.chainsFile` / `coverage.minCoverage`（贯通率检查脚本在 KE 仓里的
+入口、标准答案在本仓里的路径、贯通率阈值）。
 
 ## 后续扩展点
 
@@ -186,8 +250,12 @@ Actions 里添加（与 `KE_API_KEY`、`KE_SERVER_URL` 并列）。令牌只经 
 
 ```bash
 bash -n ke-regression/scripts/install-cli.sh ke-regression/scripts/import-two-repos.sh \
-  ke-regression/scripts/checkout-ke-scripts.sh ke-regression/scripts/compare-expected-diff.sh
+  ke-regression/scripts/checkout-ke-scripts.sh ke-regression/scripts/compare-expected-diff.sh \
+  ke-regression/scripts/check-golden-chains.sh
 jq -e '.repos | length' ke-regression/repos.lock.json
+# 黄金链路标准答案：20 条、五个流程各 4 条；贯通率阈值 0.9
+python3 -c "import yaml;d=yaml.safe_load(open('ke-regression/golden-chains.yaml'));print(len(d['chains']), sorted({c['flow'] for c in d['chains']}))"
+jq -e '.coverage.minCoverage == 0.9' ke-regression/repos.lock.json
 # 路由规则：恰一个库对（abnk-system → fineract）
 jq -e '.pairs | length == 1' ke-regression/aos-gateway-routes.json
 # 对比段门控：缺 ke_commit → 打 notice、退出码 0、enabled=false

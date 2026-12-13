@@ -1,16 +1,20 @@
 # =============================================================================
-# KE 贯通回归流水线（B 流水线）—— 两仓聚合导入 + 数据前后对比判定
+# KE 贯通回归流水线（B 流水线）—— 两仓聚合导入 + 数据前后对比判定 + 黄金链路贯通率
 # -----------------------------------------------------------------------------
 # 用途：样例仓每次有动静，或 KE 出了新版本，本线把两个仓库（abnk-system 与
 #       amazingbank/fineract）按 ke-regression/repos.lock.json 锁定的提交导入 KE 服务
-#       （server 模式），再把本次快照与生产基线快照对比、按预期清单判定，交出产物。
+#       （server 模式），再把本次快照与生产基线快照对比、按预期清单判定，并逐条检查
+#       黄金链路标准答案算出贯通率，交出产物。
 #       流水线住在本仓、和样例一起维护，不依赖 KE 团队的机器。
-# 结构（单作业，三段分开，便于扩展）：
+# 结构（单作业，四段分开，便于扩展）：
 #   【导入段】检出 → 装 KE CLI → PATH 注入 → 两仓聚合导入（import-two-repos.sh）
 #   【对比段】门控（ke_commit 与 KE_REPO_TOKEN 齐备才启用，否则 notice 跳过、作业照常
 #             成功）→ 按提交号稀疏检出 KE 仓的对比脚本（checkout-ke-scripts.sh）
 #             → 逐单元判定并写 diff-report.json（compare-expected-diff.sh）
-#   【产物】导入 summary + 回归报告 + 对比报告（+ 日志），保留 14 天
+#   【贯通率段】与对比段共用门控：用同一份 KE 仓检出里的检查脚本，在本次快照上逐条检查
+#             ke-regression/golden-chains.yaml，写 chain-coverage.json；对比段判定不过时
+#             照常执行（两项检查互不依赖，一次运行给出两个结果）
+#   【产物】导入 summary + 回归报告 + 对比报告 + 贯通率产物（+ 日志），保留 14 天
 # 凭证：独立租户 abnk-ci 的最小权限 member 密钥与 Azure DevOps 只读令牌，仅经仓库
 #       secret 以环境变量传入（KE_API_KEY / KE_SERVER_URL / KE_REPO_TOKEN）——命令行
 #       不出现密钥；本仓是公开仓，日志公开，任何步骤不得开启 set -x、不得 echo 密钥、
@@ -144,6 +148,23 @@ jobs:
           COMPARE_SNAPSHOT: ${{ steps.import.outputs.snapshot_id }}
         run: |
           bash ke-regression/scripts/compare-expected-diff.sh
+
+      # =====================【贯通率段】=====================
+      # 黄金链路贯通率（v1.3.12 Part01 Phase3 任务 3.5.1）：用上一步检出的 KE 仓里的检查脚本
+      # aos/scripts/regression/check-golden-chains.ts，在本次运行的聚合快照上逐条检查本仓的
+      # 标准答案 ke-regression/golden-chains.yaml——每条链路「前端函数 → 接口 → 网关方法 →
+      # Fineract 接口方法 → 服务方法 → 表」相邻两站之间能否走到。产物 chain-coverage.json；
+      # coverage 低于锁文件 coverage.minCoverage（0.9）→ 非零退出（脚本
+      # ke-regression/scripts/check-golden-chains.sh）。令牌只经环境变量传入。
+      # 门控与对比段相同（enabled != 'true' 时跳过）；!cancelled() 让它在对比段判定失败时
+      # 照常执行——两项检查互不依赖，一次运行给出两个结果。
+      - name: Golden chains coverage (check-golden-chains)
+        if: ${{ steps.ke_repo.outputs.enabled == 'true' && !cancelled() }}
+        env:
+          KE_REPO: ${{ steps.ke_repo.outputs.ke_repo_dir }}
+          COVERAGE_SNAPSHOT: ${{ steps.import.outputs.snapshot_id }}
+        run: |
+          bash ke-regression/scripts/check-golden-chains.sh
 
       # =====================【产物】=====================
       # 失败也上传（导入失败时回归报告与日志照落——定位用）

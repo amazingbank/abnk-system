@@ -1,0 +1,246 @@
+# =============================================================================
+# 黄金链路标准答案（KE 贯通验收口径——v1.3.12 Part01 Phase3 任务 3.5.1）
+# -----------------------------------------------------------------------------
+# 每条链路是一条人工写定的标准路线：从哪个前端函数（或网关方法）出发，依次经过哪些接口与方法，
+# 最后到哪张表（登录流程在网关内完成，终点是网关里的方法）。检查脚本把相邻两个锚点之间作为
+# 一段，用 KE 的展开接口逐段判断能否走到——每一段都连通，这条链路才算通过；走通的条数除以
+# 总条数就是贯通率。
+#
+# 字段：
+#   id      链路标识（字母、数字与 . _ -；出现在检查结果 CHAIN 行的固定位置）
+#   flow    所属流程：证照 / 转账 / 贷款 / 定期 / 登录
+#   title   这条路线对应的业务动作
+#   start   起点对象标识
+#   via     途经对象标识（按顺序；没有途经时可省略）
+#   end     终点对象标识
+#   linkTypes / maxHops   可选，覆盖文件头的缺省值（每一段沿哪些链接类型的正向边、最多走几跳）
+#
+# 对象标识是 KE 快照里的标识（两仓聚合导入，带「仓库名/」前缀），写法：
+#   fn:<仓库>/<文件路径>:<函数名>                          前端函数（手机端 Dart、后台 TypeScript）
+#   api:<仓库>/<请求方法>:<路径>                            接口对象（路径参数保留契约里的 {名称} 写法）
+#   mtd:<仓库>/<全限定类名>.<方法名>(:<参数类型名>…)          方法（参数只记简单类型名）
+#   table:<仓库>/<表名>                                    表
+#
+# 检查命令（KE 仓的脚本，只读）：
+#   npx tsx scripts/regression/check-golden-chains.ts --server <服务端地址> --token <密钥> \
+#     --snapshot <快照标识> --chains ke-regression/golden-chains.yaml --out chain-coverage.json
+# B 流水线每次导入后自动检查，产物 chain-coverage.json 的 coverage 不低于 0.9 才算通过
+# （见同目录 README.md「黄金链路与贯通率」）。
+#
+# 维护：样例代码改动使某个对象的标识变化时，对应链路会报「不在快照里」——对照新的源码更新锚点。
+# =============================================================================
+defaults:
+  linkTypes: [calls, apiToBackend, callsOutboundApi, sqlReferencesTable, repositoryOfEntity, entityTable]
+  maxHops: 1
+chains:
+  # ---- 证照 ----
+  - id: identity-mobile
+    flow: 证照
+    title: 手机端查看我的证照
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_identity_repository.dart:getIdentity"
+    via:
+      - "api:abnk-system/GET:/abnk/api/v1/me/identity"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.IdentityController.identity(:ServerWebExchange)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientIdentifiersApiResource.retrieveAllClientIdentifiers(:Long)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.service.ClientIdentifierReadPlatformServiceImpl.retrieveClientIdentifiers(:Long)"
+    end: "table:fineract/m_client_identifier"
+  - id: identity-backoffice-list
+    flow: 证照
+    title: 后台查看客户证照列表
+    start: "fn:abnk-system/channels/backoffice/src/api/remote/remoteClient.ts:createRemoteClientRepository"
+    via:
+      - "api:abnk-system/GET:/bo/api/v1/clients/{id}/identifiers"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientIdentifiersApiResource.retrieveAllClientIdentifiers(:Long)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.service.ClientIdentifierReadPlatformServiceImpl.retrieveClientIdentifiers(:Long)"
+    end: "table:fineract/m_client_identifier"
+  - id: identity-backoffice-update
+    flow: 证照
+    title: 后台更新客户证照（更新前先核对证照）
+    start: "fn:abnk-system/channels/backoffice/src/api/remote/remoteClient.ts:createRemoteClientRepository"
+    via:
+      - "api:abnk-system/PUT:/bo/api/v1/clients/{id}/identifiers/{identifierId}"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientIdentifiersApiResource.updateClientIdentifer(:Long:Long:String)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.service.ClientReadPlatformServiceImpl.retrieveClientByIdentifier(:Long:String)"
+    end: "table:fineract/m_client_identifier"
+  - id: client-backoffice-detail
+    flow: 证照
+    title: 后台查看客户详情
+    start: "fn:abnk-system/channels/backoffice/src/api/remote/remoteClient.ts:createRemoteClientRepository"
+    via:
+      - "api:abnk-system/GET:/bo/api/v1/clients/{id}"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientsApiResource.retrieveOne(:Long:UriInfo:boolean)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientsApiResource.retrieveClient(:Long:String:boolean:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientsApiResource.retrieveClientData(:Long:boolean:boolean)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.service.ClientReadPlatformServiceImpl.retrieveOne(:Long)"
+    end: "table:fineract/m_client"
+  # ---- 转账 ----
+  - id: transfer-mobile-ownership
+    flow: 转账
+    title: 手机端发起转账前校验账户归属
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_account_repository.dart:transfer"
+    via:
+      - "api:abnk-system/POST:/abnk/api/v1/accounts/{id}/transfer"
+      - "mtd:abnk-system/ai.amazingbank.gateway.transfer.TransferController.transfer(:long:TransferRequest:ServerWebExchange)"
+      - "mtd:abnk-system/ai.amazingbank.gateway.transfer.TransferService.transfer(:long:long:TransferController.TransferRequest)"
+      - "mtd:abnk-system/ai.amazingbank.gateway.transfer.TransferService.ownershipThenExecute(:long:long:TransferController.TransferRequest)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientsApiResource.retrieveAssociatedAccounts(:Long:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientsApiResource.retrieveClientAccounts(:Long:String:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.accountdetails.service.AccountDetailsReadPlatformServiceJpaRepositoryImpl.retrieveClientAccountDetails(:Long)"
+      - "mtd:fineract/org.apache.fineract.portfolio.accountdetails.service.AccountDetailsReadPlatformServiceJpaRepositoryImpl.retrieveGuarantorLoanAccountDetails(:String:Object[])"
+    end: "table:fineract/m_savings_account"
+  - id: transfer-accounts-mobile
+    flow: 转账
+    title: 手机端查看我的账户（转账时选账户）
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_account_repository.dart:getAccounts"
+    via:
+      - "api:abnk-system/GET:/abnk/api/v1/me/accounts"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.AccountsController.myAccounts(:ServerWebExchange)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientsApiResource.retrieveAssociatedAccounts(:Long:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientsApiResource.retrieveClientAccounts(:Long:String:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.accountdetails.service.AccountDetailsReadPlatformServiceJpaRepositoryImpl.retrieveClientAccountDetails(:Long)"
+      - "mtd:fineract/org.apache.fineract.portfolio.accountdetails.service.AccountDetailsReadPlatformServiceJpaRepositoryImpl.retrieveGuarantorLoanAccountDetails(:String:Object[])"
+    end: "table:fineract/m_savings_account"
+  - id: transfer-transactions-mobile
+    flow: 转账
+    title: 手机端查看账户交易明细前校验账户归属
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_account_repository.dart:getTransactions"
+    via:
+      - "api:abnk-system/GET:/abnk/api/v1/accounts/{id}/transactions"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.AccountsController.transactions(:long:ServerWebExchange)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientsApiResource.retrieveAssociatedAccounts(:Long:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.client.api.ClientsApiResource.retrieveClientAccounts(:Long:String:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.accountdetails.service.AccountDetailsReadPlatformServiceJpaRepositoryImpl.retrieveClientAccountDetails(:Long)"
+      - "mtd:fineract/org.apache.fineract.portfolio.accountdetails.service.AccountDetailsReadPlatformServiceJpaRepositoryImpl.retrieveGuarantorLoanAccountDetails(:String:Object[])"
+    end: "table:fineract/m_savings_account"
+  - id: transfer-balance
+    flow: 转账
+    title: 转账后回查转出账户详情（账户费用）
+    start: "mtd:abnk-system/ai.amazingbank.gateway.transfer.TransferService.executeTransfer(:long:long:TransferController.TransferRequest:LocalDate)"
+    via:
+      - "mtd:abnk-system/ai.amazingbank.gateway.transfer.TransferService.newSourceBalance(:long)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.api.SavingsAccountsApiResource.retrieveOne(:Long:boolean:String:String:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.api.SavingsAccountsApiResource.retrieveSavingAccount(:Long:String:boolean:String:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.api.SavingsAccountsApiResource.populateTemplateAndAssociations(:Long:SavingsAccountData:boolean:String:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.service.SavingsAccountChargeReadPlatformServiceImpl.retrieveSavingsAccountCharges(:Long:String)"
+    end: "table:fineract/m_savings_account_charge"
+  # ---- 贷款 ----
+  - id: loan-products-mobile
+    flow: 贷款
+    title: 手机端查看贷款产品列表
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_loan_repository.dart:getLoanProducts"
+    via:
+      - "api:abnk-system/GET:/abnk/api/v1/loan-products"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.LoanController.loanProducts"
+      - "mtd:fineract/org.apache.fineract.portfolio.loanproduct.api.LoanProductsApiResource.retrieveAllLoanProducts(:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.loanproduct.service.LoanProductReadPlatformServiceImpl.retrieveAllLoanProducts"
+    end: "table:fineract/m_product_loan"
+  - id: loan-apply-product-mobile
+    flow: 贷款
+    title: 手机端申请贷款前校验贷款产品
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_loan_repository.dart:applyLoan"
+    via:
+      - "api:abnk-system/POST:/abnk/api/v1/loans"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.LoanController.applyLoan(:LoanApplicationRequest:ServerWebExchange)"
+      - "mtd:fineract/org.apache.fineract.portfolio.loanproduct.api.LoanProductsApiResource.retrieveLoanProductDetails(:Long:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.loanproduct.api.LoanProductsApiResource.getLoanProductDetails(:Long:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.loanproduct.service.LoanProductReadPlatformServiceImpl.retrieveLoanProduct(:Long)"
+    end: "table:fineract/m_product_loan"
+  - id: loan-list-backoffice
+    flow: 贷款
+    title: 后台查看贷款列表
+    start: "fn:abnk-system/channels/backoffice/src/api/remote/remoteLoan.ts:createRemoteLoanRepository"
+    via:
+      - "api:abnk-system/GET:/bo/api/v1/loans"
+      - "mtd:fineract/org.apache.fineract.portfolio.loanaccount.api.LoansApiResource.retrieveAll(:UriInfo:String:Integer:Integer:String:String:String:String:Long:String)"
+      - "mtd:fineract/org.apache.fineract.portfolio.loanaccount.service.LoanReadPlatformServiceImpl.retrieveAll(:SearchParameters)"
+    end: "table:fineract/m_loan"
+  # loan-detail-backoffice：已知断点：Fineract 的 LoansApiResource.retrieveLoan 把调用转给同参数个数的私有重载（第二个实参写作 null），KE 没有记下这条调用边，从接口方法到不了读服务；按源码，下一段是 LoanReadPlatformServiceImpl.retrieveOne 读 m_loan 表。
+  - id: loan-detail-backoffice
+    flow: 贷款
+    title: 后台查看贷款详情
+    start: "fn:abnk-system/channels/backoffice/src/api/remote/remoteLoan.ts:createRemoteLoanRepository"
+    via:
+      - "api:abnk-system/GET:/abnk/api/v1/loans/{id}"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.LoanController.loanDetail(:long:ServerWebExchange)"
+      - "mtd:fineract/org.apache.fineract.portfolio.loanaccount.api.LoansApiResource.retrieveLoan(:Long:boolean:String:String:String:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.loanaccount.service.LoanReadPlatformServiceImpl.retrieveOne(:Long)"
+    end: "table:fineract/m_loan"
+  # ---- 定期 ----
+  - id: fd-products-mobile
+    flow: 定期
+    title: 手机端查看定期产品列表
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_loan_repository.dart:getFixedDepositProducts"
+    via:
+      - "api:abnk-system/GET:/abnk/api/v1/fixed-deposit-products"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.LoanController.fixedDepositProducts"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.api.FixedDepositProductsApiResource.retrieveAll(:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.service.DepositProductReadPlatformServiceImpl.retrieveAll(:DepositAccountType)"
+    end: "table:fineract/m_savings_product"
+  - id: fd-open-product-mobile
+    flow: 定期
+    title: 手机端开立定期存单前校验定期产品
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_account_repository.dart:openFixedDeposit"
+    via:
+      - "api:abnk-system/POST:/abnk/api/v1/savings"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.SavingsController.openFixedDeposit(:FixedDepositRequest:ServerWebExchange)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.api.FixedDepositProductsApiResource.retrieveOne(:Long:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.service.DepositProductReadPlatformServiceImpl.retrieveOne(:DepositAccountType:Long)"
+    end: "table:fineract/m_savings_product"
+  - id: fd-open-source-mobile
+    flow: 定期
+    title: 手机端开立定期存单前核对转出账户
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_account_repository.dart:openFixedDeposit"
+    via:
+      - "api:abnk-system/POST:/abnk/api/v1/savings"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.SavingsController.openFixedDeposit(:FixedDepositRequest:ServerWebExchange)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.api.SavingsAccountsApiResource.retrieveOne(:Long:boolean:String:String:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.api.SavingsAccountsApiResource.retrieveSavingAccount(:Long:String:boolean:String:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.api.SavingsAccountsApiResource.populateTemplateAndAssociations(:Long:SavingsAccountData:boolean:String:UriInfo)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.service.SavingsAccountChargeReadPlatformServiceImpl.retrieveSavingsAccountCharges(:Long:String)"
+    end: "table:fineract/m_savings_account_charge"
+  # fd-open-submit-mobile：已知断点：Fineract 的写操作走命令模式——接口方法把命令交给命令总线，由注解路由到处理器类，这段分发没有调用边；处理器之后的写服务经 JPA 仓库接口落表，服务方法到仓库接口之间也还没有边。按源码，路线是 接口方法 → 命令处理器 → 写服务 → m_savings_account 表。
+  - id: fd-open-submit-mobile
+    flow: 定期
+    title: 手机端提交定期开户申请
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_account_repository.dart:openFixedDeposit"
+    via:
+      - "api:abnk-system/POST:/abnk/api/v1/savings"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.SavingsController.openFixedDeposit(:FixedDepositRequest:ServerWebExchange)"
+      - "mtd:abnk-system/ai.amazingbank.gateway.customer.SavingsController.submitChain(:long:FixedDepositRequest:java.time.LocalDate)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.api.FixedDepositAccountsApiResource.submitApplication(:String)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.handler.FixedDepositAccountApplicationSubmittalCommandHandler.processCommand(:JsonCommand)"
+      - "mtd:fineract/org.apache.fineract.portfolio.savings.service.DepositApplicationProcessWritePlatformServiceJpaRepositoryImpl.submitFDApplication(:JsonCommand)"
+    end: "table:fineract/m_savings_account"
+  # ---- 登录 ----
+  - id: login-mobile-password
+    flow: 登录
+    title: 手机端登录：校验口令
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_auth_repository.dart:login"
+    via:
+      - "api:abnk-system/POST:/login"
+      - "mtd:abnk-system/ai.amazingbank.gateway.auth.LoginController.login(:LoginRequest)"
+      - "mtd:abnk-system/ai.amazingbank.gateway.auth.LoginController.authenticate(:LoginRequest:String)"
+    end: "mtd:abnk-system/ai.amazingbank.gateway.auth.UsersStore.verifyPassword(:GatewayUser:String)"
+  - id: login-mobile-token
+    flow: 登录
+    title: 手机端登录：签发令牌
+    start: "fn:abnk-system/channels/mobile-banking/lib/data/remote/remote_auth_repository.dart:login"
+    via:
+      - "api:abnk-system/POST:/login"
+      - "mtd:abnk-system/ai.amazingbank.gateway.auth.LoginController.login(:LoginRequest)"
+      - "mtd:abnk-system/ai.amazingbank.gateway.auth.LoginController.authenticate(:LoginRequest:String)"
+    end: "mtd:abnk-system/ai.amazingbank.gateway.auth.JwtService.issue(:String:String)"
+  - id: login-backoffice-password
+    flow: 登录
+    title: 后台登录：校验口令
+    start: "fn:abnk-system/channels/backoffice/src/api/remote/remoteAuth.ts:createRemoteAuthRepository"
+    via:
+      - "api:abnk-system/POST:/bo/login"
+      - "mtd:abnk-system/ai.amazingbank.gateway.auth.LoginController.boLogin(:LoginRequest)"
+      - "mtd:abnk-system/ai.amazingbank.gateway.auth.LoginController.authenticate(:LoginRequest:String)"
+    end: "mtd:abnk-system/ai.amazingbank.gateway.auth.UsersStore.verifyPassword(:GatewayUser:String)"
+  - id: login-session-filter
+    flow: 登录
+    title: 登录后每个请求：校验令牌
+    start: "mtd:abnk-system/ai.amazingbank.gateway.auth.BearerTokenFilter.filter(:ServerWebExchange:WebFilterChain)"
+    end: "mtd:abnk-system/ai.amazingbank.gateway.auth.JwtService.parse(:String)"
