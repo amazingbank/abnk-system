@@ -15,7 +15,8 @@
 | --- | --- |
 | `../.github/workflows/ke-chain-regression.yml` | 工作流：手动触发（`workflow_dispatch`）、仓库事件（`repository_dispatch`，type `chain-regression`）或 A 流水线成功后的接力（`workflow_run`） |
 | `scripts/install-cli.sh` | 安装 KE CLI（自 `asdm-ke-index/scripts/install-cli.sh` 复制；版本锚点由第二个参数给定） |
-| `scripts/import-two-repos.sh` | 按锁文件检出两仓到聚合根目录并执行聚合导入，产出回归报告 |
+| `scripts/import-two-repos.sh` | 按锁文件检出两仓到聚合根目录并执行聚合导入（带 `--route-rules`），产出回归报告 |
+| `aos-gateway-routes.json` | 人工路由规则：调用路径经网关改写后与后端接口路径的对应关系（`abnk-system` → `fineract` 两条规则，见「路由规则」） |
 | `scripts/checkout-ke-scripts.sh` | 对比段门控 + 按提交号稀疏检出 KE 仓的对比脚本（令牌不进 URL、不落盘） |
 | `scripts/compare-expected-diff.sh` | 定位基线快照，逐评估单元运行判定器，写出 `diff-report.json` |
 | `repos.lock.json` | 两仓的固定提交与导入版本标签；对比段的基线源标识、KE 仓地址、评估单元、判定器与 tsx 版本 |
@@ -29,7 +30,8 @@
    `<聚合根>/<name>` 并检出锁定提交（保留 `.git`——聚合根第一层每个带 `.git` 的
    子目录各算一仓）。聚合根放在 `$RUNNER_TEMP` 下，不放在工作流检出目录里。
 3. 执行 `ke --mode server --url "$KE_SERVER_URL" --token "$KE_API_KEY" import start
-   --repo "<聚合根>" --commit "<版本标签>"`。`--commit` 只是版本标签，不是检出。
+   --repo "<聚合根>" --commit "<版本标签>" --route-rules "<规则文件>"`。`--commit` 只是版本
+   标签，不是检出；规则文件是本仓检出的 `ke-regression/aos-gateway-routes.json`（见「路由规则」）。
 4. 以输出末尾 summary 的 `.status == "completed"` 判定导入成功（`ok` 字段对
    `skipped` 也为 true，退出码对 `skipped` 也为 0，都不足以证明本次真的导入了）。
 5. 对比与判定（见下节）：填了 `ke_commit` 且配置了 `KE_REPO_TOKEN` 才启用，否则跳过。
@@ -61,6 +63,41 @@
 
 导入不加 `--force`：`abnk-ci` 租户里的基线快照常驻，不由流水线原地重建；候选版本的
 CLI 版本号变化后五元组不同，自然生成新快照，供对比段与基线比较。
+
+## 路由规则（`aos-gateway-routes.json`）
+
+KE 把"调用方的接口路径"与"后端声明的接口路径"按严格阶梯匹配（路径与方法相等、路径参数
+位置对应），不会去猜网关做的改写。调用路径与后端路径对不上时，要由人工路由规则显式说明
+"调用方的路径以 X 开头时，后端最终收到的是 Y"。规则文件与本目录一起维护，
+`import-two-repos.sh` 导入时经 `--route-rules` 传给 `ke import start`；流水线之外手工导入
+（发版前滚动基线、本地复核等）要得到同样的匹配结果，也要带上同一个文件。
+
+`abnk-system` 作为调用方、`fineract` 作为后端，共两条规则：
+
+| 规则 | 写法 | 依据 |
+| --- | --- | --- |
+| 统一加版本前缀段 `/v1` | `"basePath": "/v1"` | 网关调用 Fineract 走 `FineractClient`，WebClient 的 `baseUrl` 以 `/api/v1` 结尾（`abnk.fineract.base` + `abnk.fineract.prefix` + `"/api/v1"`），各方法里写的出站路径不带版本段——`/clients/{id}/identifiers` 实际是 Fineract 的 `/v1/clients/{id}/identifiers` |
+| `/bo/api` 前缀剥除 | `"routes": [{ "prefix": "/bo/api", "rewriteTo": "/" }]` | 网关 bo 通道（`channels/gateway/src/main/resources/application.yml` 的 `bo-channel` 路由）：`StripPrefix=1` 去掉 `/bo`，`PrefixPath=/fineract-provider` 补应用上下文——后台通道的 `/bo/api/v1/clients` 实际是 Fineract 的 `/v1/clients` |
+
+说明：
+
+- `frontend` / `backends` 是聚合根第一层的目录名（与 `repos.lock.json` 的 `name` 一致）：
+  `abnk-system` 里的接口对象与网关方法的出站调用，只到 `fineract` 的端点方法里找对应。
+- 规则只在直接匹配失败后才启用。`/abnk/api/v1/…` 这些与网关自身处理方法路径相同的接口
+  直接匹配，不受规则影响。
+- 每条规则各自从调用方的原始路径改写一次，规则之间不串联：`basePath` 规则改写
+  `/bo/api/v1/clients` 得到的路径配不上任何端点，随后由剥除规则配上；两条规则各管各的
+  路径，互不干扰。
+- 应用上下文 `/fineract-provider/api` 不在 KE 记录的接口路径里（KE 只取资源类上声明的
+  路径，如 `/v1/clients`），所以规则里不出现它。
+- KE 在规则文件不存在时不报错、只是不套规则——导入脚本因此显式检查文件存在，缺文件即失败。
+
+**核对**（导入后的快照里；数字为 2026-12 实测）：`apiToBackend` 边里以
+`api:abnk-system/…/bo/api/v1/` 开头的 7 条（契约里 `/bo/api/v1/…` 的 7 个操作）；
+`callsOutboundApi` 边 22 条（网关主代码里去重后的出站调用）。
+
+**维护**：网关的路由配置（`application.yml` 的 `bo-channel`）或 `FineractClient` 的
+`baseUrl` 变化时同步修改本文件；规则字段的完整说明见 KE 手册「数据导入」的人工路由规则一节。
 
 ## 对比与判定（方案一：按提交号检出 KE 仓的对比脚本）
 
@@ -151,6 +188,8 @@ Actions 里添加（与 `KE_API_KEY`、`KE_SERVER_URL` 并列）。令牌只经 
 bash -n ke-regression/scripts/install-cli.sh ke-regression/scripts/import-two-repos.sh \
   ke-regression/scripts/checkout-ke-scripts.sh ke-regression/scripts/compare-expected-diff.sh
 jq -e '.repos | length' ke-regression/repos.lock.json
+# 路由规则：恰一个库对（abnk-system → fineract）
+jq -e '.pairs | length == 1' ke-regression/aos-gateway-routes.json
 # 对比段门控：缺 ke_commit → 打 notice、退出码 0、enabled=false
 KE_REGRESSION_OUT_DIR=$(mktemp -d) bash ke-regression/scripts/checkout-ke-scripts.sh; echo "rc=$?"
 ```

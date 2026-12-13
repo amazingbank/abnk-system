@@ -7,7 +7,13 @@
 # 流程：读 repos.lock.json → 逐仓 blobless clone 到 <聚合根>/<name> 并检出锁定提交
 #       （保留 .git——聚合根第一层每个带 .git 的子目录各算一仓）
 #       → ke --mode server import start --repo <聚合根> --commit <版本标签>
+#         --route-rules <规则文件>（人工路由规则，见下文）
 #       → 输出落 ke-import.log，取末尾 summary JSON 判定 → 写回归报告
+# 人工路由规则：ke-regression/aos-gateway-routes.json（与本脚本同仓维护）——调用路径与后端
+#       接口路径经网关改写而对应不上的，由规则说明（abnk-system → fineract 的两条规则，
+#       见 README.md「路由规则」）。规则文件取自本脚本的检出目录，不从聚合根取：聚合根里
+#       的 abnk-system 检出的是锁定的提交，未必含 ke-regression 目录。KE 在规则文件不存在时
+#       不报错、只是不套规则——所以本脚本显式判文件存在，缺文件即失败。
 # 成功判据（import-cmd.ts server 模式契约：summary 形如
 #       {ok, status, message, jobId, snapshotId, objectCount, linkCount, ...stats}；
 #       ok 对 status=skipped 亦为 true、退出码对 skipped 亦为 0——两者都不足以证明
@@ -42,6 +48,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 LOCK_FILE="$SCRIPT_DIR/../repos.lock.json"
+ROUTE_RULES_FILE="$SCRIPT_DIR/../aos-gateway-routes.json"
 OUT_DIR="${KE_REGRESSION_OUT_DIR:-$PWD/ke-regression-out}"
 CLI_DIR="${CLI_DIR:-}"
 
@@ -58,6 +65,9 @@ done
 
 mkdir -p "$OUT_DIR"
 [ -f "$LOCK_FILE" ] || { echo "FAIL: 锁文件不存在：$LOCK_FILE" >&2; exit 1; }
+# 人工路由规则文件必须存在：缺了它导入不报错、只是不套规则（接口与出站调用会配不上后端），
+# 结果只能在对比段才暴露——在这里前置成显式失败
+[ -f "$ROUTE_RULES_FILE" ] || { echo "FAIL: 路由规则文件不存在：$ROUTE_RULES_FILE" >&2; exit 1; }
 
 # ---- ① 读锁文件（顶层必须有 repos 数组，每项含 name / url / commit）----
 jq -e '.repos | type == "array" and length > 0' "$LOCK_FILE" >/dev/null \
@@ -122,12 +132,13 @@ done
 CLI_VERSION=$(ke --version 2>/dev/null | tail -n 1)
 RAW_LOG=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ke-import-raw.XXXXXX")
 trap 'rm -f "$RAW_LOG"' EXIT
-echo "== ke import start（--mode server，--commit ${VERSION_LABEL}）=="
+echo "== ke import start（--mode server，--commit ${VERSION_LABEL}，--route-rules $(basename "$ROUTE_RULES_FILE")）=="
 START_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 START_S=$(date +%s)
 set +e
 ke --mode server --url "$KE_SERVER_URL" --token "$KE_API_KEY" \
-  import start --repo "$AGG_ROOT" --commit "$VERSION_LABEL" >"$RAW_LOG" 2>&1
+  import start --repo "$AGG_ROOT" --commit "$VERSION_LABEL" \
+  --route-rules "$ROUTE_RULES_FILE" >"$RAW_LOG" 2>&1
 RC=$?
 set -e
 END_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)

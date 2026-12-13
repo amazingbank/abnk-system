@@ -1,0 +1,14 @@
+{
+  "_comment": "KE 人工路由规则——B 流水线导入时经 ke import start --route-rules 传入。声明 abnk-system 作为调用方、fineract 作为后端时，调用路径与后端接口路径的端到端对应关系。每条规则各自从调用方的原始路径改写一次、规则之间不串联；含义、取值依据与维护方法见同目录 README.md「路由规则」一节。",
+  "pairs": [
+    {
+      "_comment": "basePath /v1：网关调用 Fineract 时（FineractClient，baseUrl 以 /api/v1 结尾）出站路径不带版本段——/clients/{id}/identifiers 实际是 Fineract 的 /v1/clients/{id}/identifiers。/bo/api → /：网关 bo 通道（application.yml 的 bo-channel 路由：StripPrefix=1 加 PrefixPath=/fineract-provider）——/bo/api/v1/clients 实际是 Fineract 的 /v1/clients。",
+      "frontend": "abnk-system",
+      "backends": ["fineract"],
+      "basePath": "/v1",
+      "routes": [
+        { "prefix": "/bo/api", "rewriteTo": "/" }
+      ]
+    }
+  ]
+}
